@@ -25,3 +25,6 @@ Thumbs.db
 # Test fixtures (large image files)
 server/tests/fixtures/*.HEIC
 server/tests/fixtures/*.heic
+
+# Personal configuration
+server/transcription_context.txt
