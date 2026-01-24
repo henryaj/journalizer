@@ -13,11 +13,15 @@ class Settings(BaseSettings):
     journal_folder: str = "journal"
     attachments_folder: str = "attachments"
 
-    # OCR provider: "claude-code" or "api"
+    # OCR provider: "claude-code", "api", or "handwriting-ocr"
     ocr_provider: str = "claude-code"
 
-    # Claude API settings (only needed if ocr_provider is "api")
+    # Claude API settings (needed for "api" or "handwriting-ocr" providers)
     anthropic_api_key: str = ""
+
+    # HandwritingOCR settings (only needed if ocr_provider is "handwriting-ocr")
+    handwriting_ocr_api_key: str = ""
+    handwriting_ocr_url: str = "https://www.handwritingocr.com/api/v3/documents"
 
     # Server settings
     host: str = "0.0.0.0"

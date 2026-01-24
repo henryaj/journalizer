@@ -1,13 +1,14 @@
 # Journalizer
 
-Photograph handwritten journal entries, OCR them with Claude, and save to Obsidian.
+Photograph handwritten journal entries, OCR them, and save to Obsidian.
 
 ## Features
 
 - Mobile-friendly PWA for capturing journal pages
 - Multi-page batch capture
-- OCR via Claude Vision (using Claude Code CLI or API)
+- OCR via HandwritingOCR.com (recommended) or Claude Vision
 - Automatic date extraction from handwriting
+- Multi-entry splitting (different dates on same page)
 - Structured markdown output with frontmatter
 - Direct save to Obsidian vault
 
@@ -36,11 +37,15 @@ Create `server/.env`:
 # Path to your Obsidian vault
 VAULT_PATH=~/Obsidian
 
-# OCR provider: "claude-code" (default) or "api"
-OCR_PROVIDER=claude-code
+# OCR provider: "handwriting-ocr" (recommended), "claude-code", or "api"
+OCR_PROVIDER=handwriting-ocr
 
-# Only needed if OCR_PROVIDER=api
-ANTHROPIC_API_KEY=your-api-key-here
+# For handwriting-ocr provider:
+HANDWRITING_OCR_API_KEY=your-token
+ANTHROPIC_API_KEY=your-api-key
+
+# For claude-code provider: no keys needed (uses local Claude Code CLI)
+# For api provider: only ANTHROPIC_API_KEY needed
 ```
 
 ### 3. Install Frontend Dependencies
@@ -148,9 +153,19 @@ tags: [reflection, ideas]
 
 ## OCR Providers
 
-### Claude Code CLI (Default)
+### HandwritingOCR (Recommended)
 
-Uses `claude -p --model opus` - consumes your Claude Code subscription allowance.
+Uses [HandwritingOCR.com](https://www.handwritingocr.com/) for transcription, then Claude Haiku for post-processing (date detection, entry splitting, cleanup). Best accuracy for handwritten text.
+
+```env
+OCR_PROVIDER=handwriting-ocr
+HANDWRITING_OCR_API_KEY=your-token  # Get from handwritingocr.com/settings/api
+ANTHROPIC_API_KEY=sk-ant-...        # For Claude Haiku post-processing
+```
+
+### Claude Code CLI (Fallback)
+
+Uses `claude -p` with vision - consumes your Claude Code subscription allowance. No API keys needed if you have Claude Code installed locally.
 
 ```env
 OCR_PROVIDER=claude-code
@@ -158,7 +173,7 @@ OCR_PROVIDER=claude-code
 
 ### Claude API
 
-Direct API calls - pay per request.
+Direct Claude Vision API calls - pay per request.
 
 ```env
 OCR_PROVIDER=api

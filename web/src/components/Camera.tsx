@@ -14,6 +14,7 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
   const [error, setError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<"environment" | "user">("environment");
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [showFlash, setShowFlash] = useState(false);
 
   const startCamera = useCallback(async () => {
     try {
@@ -67,6 +68,10 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
     const canvas = canvasRef.current;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+
+    // Trigger flash animation
+    setShowFlash(true);
+    setTimeout(() => setShowFlash(false), 150);
 
     // For 90 or 270 degree rotations, swap width and height
     const isRotated90or270 = rotation === 90 || rotation === 270;
@@ -204,6 +209,19 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
             <path d="M21 3L3 21" />
           </svg>
         </button>
+
+        {/* Shutter flash overlay */}
+        {showFlash && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: "white",
+              opacity: 0.8,
+              pointerEvents: "none",
+            }}
+          />
+        )}
       </div>
 
       {/* Hidden canvas for capture */}
@@ -213,7 +231,7 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
       <div style={{ paddingTop: 12, paddingBottom: 8, flexShrink: 0 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 24 }}>
           {/* Page count */}
-          <div style={{ width: 60, textAlign: "center" }}>
+          <div style={{ minWidth: 80, textAlign: "center" }}>
             {pageCount > 0 && (
               <span
                 style={{
@@ -222,6 +240,7 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
                   borderRadius: 16,
                   fontSize: 14,
                   fontWeight: 600,
+                  whiteSpace: "nowrap",
                 }}
               >
                 {pageCount} {pageCount === 1 ? "page" : "pages"}
@@ -254,7 +273,7 @@ export default function Camera({ onCapture, onDone, disabled, pageCount = 0 }: C
           </button>
 
           {/* Done button */}
-          <div style={{ width: 60 }}>
+          <div style={{ minWidth: 80, textAlign: "center" }}>
             {pageCount > 0 && onDone && (
               <button
                 onClick={onDone}

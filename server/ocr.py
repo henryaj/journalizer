@@ -262,6 +262,165 @@ async def transcribe_with_api(image_paths: list[str]) -> TranscriptionResult:
     return parse_claude_response(response)
 
 
+async def transcribe_with_handwriting_ocr(image_paths: list[str]) -> str:
+    """
+    Transcribe images using HandwritingOCR.com API.
+
+    Returns raw text (not structured). Requires post-processing with Claude.
+    """
+    import aiohttp
+
+    if not settings.handwriting_ocr_api_key:
+        raise RuntimeError(
+            "HANDWRITING_OCR_API_KEY not set. Set it in .env to use handwriting-ocr provider."
+        )
+
+    headers = {
+        "Authorization": f"Bearer {settings.handwriting_ocr_api_key}",
+        "Accept": "application/json",
+    }
+
+    all_text = []
+    doc_ids = []
+
+    async with aiohttp.ClientSession() as session:
+        # Upload all images first (with rate limit delay and retries)
+        for i, image_path in enumerate(image_paths):
+            if i > 0:
+                await asyncio.sleep(0.6)  # Stay under 2 req/sec limit
+
+            max_retries = 5
+            retry_delay = 2
+
+            for attempt in range(max_retries):
+                with open(image_path, "rb") as f:
+                    data = aiohttp.FormData()
+                    data.add_field(
+                        "file",
+                        f,
+                        filename=Path(image_path).name,
+                        content_type="image/jpeg",
+                    )
+                    data.add_field("action", "transcribe")
+
+                    async with session.post(
+                        settings.handwriting_ocr_url,
+                        data=data,
+                        headers=headers,
+                    ) as resp:
+                        if resp.status == 429:
+                            # Rate limited - wait and retry
+                            print(f"[OCR] Rate limited on upload {i}, waiting {retry_delay}s...")
+                            await asyncio.sleep(retry_delay)
+                            retry_delay *= 2
+                            continue
+                        if resp.status != 201:
+                            error = await resp.text()
+                            if attempt < max_retries - 1:
+                                print(f"[OCR] Upload {i} failed, retrying: {error}")
+                                await asyncio.sleep(retry_delay)
+                                retry_delay *= 2
+                                continue
+                            raise RuntimeError(f"HandwritingOCR upload failed after {max_retries} attempts: {error}")
+                        result = await resp.json()
+                        doc_ids.append((i, result["id"]))
+                        break
+
+        # Poll for results with exponential backoff
+        for i, doc_id in doc_ids:
+            result_url = f"{settings.handwriting_ocr_url}/{doc_id}.txt"
+            poll_delay = 2  # Start with 2 second delay
+            max_delay = 30
+            max_polls = 60  # Max ~5 minutes of polling
+            polls = 0
+
+            while polls < max_polls:
+                await asyncio.sleep(poll_delay)
+                polls += 1
+
+                async with session.get(result_url, headers=headers) as resp:
+                    if resp.status == 200:
+                        text = await resp.text()
+                        all_text.append(f"--- Page {i} ---\n{text}")
+                        break
+                    elif resp.status == 202:
+                        # Still processing - increase delay
+                        poll_delay = min(poll_delay * 1.5, max_delay)
+                    elif resp.status == 429:
+                        # Rate limited - back off more
+                        print(f"[OCR] Rate limited polling page {i}, backing off...")
+                        poll_delay = min(poll_delay * 2, max_delay)
+                    else:
+                        # Other error - log and retry
+                        error = await resp.text()
+                        print(f"[OCR] Poll error for page {i}: {error}, retrying...")
+                        poll_delay = min(poll_delay * 2, max_delay)
+            else:
+                print(f"[OCR] Gave up polling page {i} after {max_polls} attempts")
+
+    return "\n\n".join(all_text)
+
+
+# Prompt for Claude to process raw OCR text
+RAW_TEXT_PROCESSING_PROMPT = """You are processing OCR output from handwritten journal pages.
+
+The raw text may contain:
+- Page headers (e.g., "DATUM/DATE", "DATE", "DATUM") - remove these
+- Page numbers at the bottom (standalone numbers like "12") - remove these
+- Multiple dated entries from different days - split into separate entries
+- Page markers like "--- Page 0 ---" - use these to track which images contain each entry
+
+Instructions:
+1. Remove any page headers and page numbers
+2. Look for dates written in any format (e.g., "Thursday, December 25", "Dec 28", "25/12/24")
+3. If there are multiple dated entries, split them into separate entries
+4. Track which page(s) each entry spans using the page markers (convert to 0-indexed image_indices)
+5. Convert dates to ISO format (YYYY-MM-DD). Infer the year from context (assume recent past if ambiguous).
+
+Output JSON with this exact structure:
+{
+    "entries": [
+        {
+            "text": "The cleaned text for this entry...",
+            "date": "2024-12-25" or null if no date found,
+            "image_indices": [0] or [0, 1] if entry spans multiple pages
+        }
+    ]
+}
+
+Only output the JSON, nothing else."""
+
+
+async def process_raw_text_with_claude(raw_text: str, num_images: int) -> TranscriptionResult:
+    """
+    Process raw OCR text with Claude Haiku to extract structure.
+
+    Strips extraneous text, detects dates, splits multiple entries.
+    """
+    import anthropic
+
+    if not settings.anthropic_api_key:
+        raise RuntimeError(
+            "ANTHROPIC_API_KEY not set. Required for handwriting-ocr provider."
+        )
+
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+    message = client.messages.create(
+        model="claude-haiku-4-5-20250514",
+        max_tokens=4096,
+        messages=[
+            {
+                "role": "user",
+                "content": f"{RAW_TEXT_PROCESSING_PROMPT}\n\nRaw OCR text:\n{raw_text}",
+            }
+        ],
+    )
+
+    response = message.content[0].text
+    return parse_claude_response(response)
+
+
 async def transcribe_image(image_paths: list[str]) -> TranscriptionResult:
     """
     Transcribe handwritten journal images using configured provider.
@@ -275,7 +434,11 @@ async def transcribe_image(image_paths: list[str]) -> TranscriptionResult:
     # Convert HEIC/HEIF images to JPEG
     converted_paths = [convert_to_jpeg(p) for p in image_paths]
 
-    if settings.ocr_provider == "claude-code":
+    if settings.ocr_provider == "handwriting-ocr":
+        # Use HandwritingOCR API + Claude Haiku for post-processing
+        raw_text = await transcribe_with_handwriting_ocr(converted_paths)
+        return await process_raw_text_with_claude(raw_text, len(converted_paths))
+    elif settings.ocr_provider == "claude-code":
         try:
             return await transcribe_with_claude_code(converted_paths)
         except Exception as e:
